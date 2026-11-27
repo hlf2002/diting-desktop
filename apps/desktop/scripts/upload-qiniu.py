@@ -4,9 +4,10 @@
 用法：
   python3 scripts/upload-qiniu.py <本地文件> <key> [--bucket res-7373]
 
-凭据读取顺序（与 qiniu-kodo-manager 技能一致）：
-  1. 环境变量 QINIU_AK / QINIU_SK
+凭据读取顺序（优先级从高到低）：
+  1. 环境变量 QINIU_AK / QINIU_SK（或 QINIU_ACCESS_KEY / QINIU_SECRET_KEY）
   2. ~/.config/qiniu/credentials（两行 ak=xxx / sk=xxx）
+  3. .release.config.json 的 qiniu 段（accessKey / secretKey）
 
 实现策略：
   - 装了 qiniu SDK（如 ~/.venvs/qiniu）时走官方分片续传（version=v2），大文件最稳；
@@ -37,8 +38,8 @@ DEFAULT_BUCKET = "res-7373"
 
 
 def load_credentials():
-    ak = os.environ.get("QINIU_AK", "").strip()
-    sk = os.environ.get("QINIU_SK", "").strip()
+    ak = (os.environ.get("QINIU_AK") or os.environ.get("QINIU_ACCESS_KEY") or "").strip()
+    sk = (os.environ.get("QINIU_SK") or os.environ.get("QINIU_SECRET_KEY") or "").strip()
     if ak and sk:
         return ak, sk
     try:
@@ -49,9 +50,26 @@ def load_credentials():
                 if "=" in line:
                     k, v = line.split("=", 1)
                     creds[k.strip()] = v.strip()
-        return creds.get("ak", ""), creds.get("sk", "")
+        if creds.get("ak") and creds.get("sk"):
+            return creds.get("ak", ""), creds.get("sk", "")
     except OSError:
-        return "", ""
+        pass
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(script_dir, "..", ".release.config.json"),
+        os.path.join(script_dir, "..", "..", "..", ".release.config.json"),
+    ]
+    for cfg_path in candidates:
+        try:
+            with open(cfg_path, encoding="utf-8") as f:
+                q = (json.load(f) or {}).get("qiniu") or {}
+            cak = str(q.get("accessKey") or "").strip()
+            csk = str(q.get("secretKey") or "").strip()
+            if cak and csk:
+                return cak, csk
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+    return "", ""
 
 
 def md5_of(path):
@@ -69,7 +87,7 @@ def qbox_token(ak, sk, path_query):
 
 def upload_token(ak, sk, bucket, key, expires=7200):
     policy = json.dumps(
-        {"scope": f"{bucket}:{key}", "deadline": int(time.time()) + expires},
+        {"scope": f"{bucket}:{key}", "deadline": int(time.time()) + expires, "insertOnly": 0},
         separators=(",", ":"),
     )
     b64 = base64.urlsafe_b64encode(policy.encode()).decode()
