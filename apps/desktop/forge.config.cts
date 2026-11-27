@@ -132,6 +132,35 @@ const keepModulePattern = [...keepModules]
   .join("|")
 const ignorePattern = new RegExp(`^/node_modules/(?!(?:${keepModulePattern})(?:/|$))`)
 
+function resolveWindowsSquirrelSigning(): {
+  signWithParams?: string
+  certificateFile?: string
+  certificatePassword?: string
+} {
+  if (process.env.WIN_SIGN_PARAMS) {
+    return { signWithParams: process.env.WIN_SIGN_PARAMS }
+  }
+  if (process.env.WIN_SIGN_SHA1) {
+    const timestampServer = process.env.WIN_TIMESTAMP_URL || "http://timestamp.digicert.com"
+    return {
+      signWithParams: `/sha1 ${process.env.WIN_SIGN_SHA1} /fd SHA256 /tr ${timestampServer} /td SHA256`,
+    }
+  }
+  if (process.env.WIN_SIGN_SUBJECT) {
+    const timestampServer = process.env.WIN_TIMESTAMP_URL || "http://timestamp.digicert.com"
+    return {
+      signWithParams: `/n "${process.env.WIN_SIGN_SUBJECT}" /fd SHA256 /tr ${timestampServer} /td SHA256`,
+    }
+  }
+  if (process.env.WINDOWS_CERTIFICATE_FILE && process.env.WINDOWS_CERTIFICATE_PASSWORD) {
+    return {
+      certificateFile: process.env.WINDOWS_CERTIFICATE_FILE,
+      certificatePassword: process.env.WINDOWS_CERTIFICATE_PASSWORD,
+    }
+  }
+  return {}
+}
+
 // Vendored RSSHub engine (dist-lib + flattened deps + obscura). Produced by
 // `node scripts/prepare-rsshub-runtime.mjs`; git-ignored because it is ~330MB.
 const rsshubRuntimeDir = resolve(__dirname, "rsshub-runtime")
@@ -320,6 +349,7 @@ const config: ForgeConfig = {
             name: "Folo",
             setupIcon: isStaging ? "resources/icon-staging.ico" : "resources/icon.ico",
             iconUrl: "https://diting.7373.com.cn/favicon.ico",
+            ...resolveWindowsSquirrelSigning(),
           }),
         ]),
   ],
