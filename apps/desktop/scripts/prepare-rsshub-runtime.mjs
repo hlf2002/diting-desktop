@@ -11,10 +11,14 @@
  *     bin/obscura                CDP browser binary for the current platform
  *
  * Run this before `electron-forge make`; the directory is git-ignored and ~330MB.
+ *
+ * Requires RSSHUB_SOURCE_DIR (default ~/rsshub-app) already built with `npm run build:lib`,
+ * plus an obscura binary via OBSCURA_BIN or a known PATH location. Set SKIP_OBSCURA=1 to
+ * package without bin/obscura; Puppeteer routes then fall back to Electron's Chromium.
  */
 
 import { execFileSync } from "node:child_process"
-import { existsSync } from "node:fs"
+import { existsSync, readdirSync, statSync } from "node:fs"
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { arch, homedir, platform, tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
@@ -54,6 +58,23 @@ function obscuraCandidates() {
     "/opt/homebrew/bin/obscura",
     "/usr/local/bin/obscura",
   ].filter((candidate) => Boolean(candidate))
+}
+
+function directorySizeMb(rootDir) {
+  let total = 0
+  const stack = [rootDir]
+  while (stack.length > 0) {
+    const current = stack.pop()
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const fullPath = join(current, entry.name)
+      if (entry.isDirectory()) {
+        stack.push(fullPath)
+      } else if (entry.isFile()) {
+        total += statSync(fullPath).size
+      }
+    }
+  }
+  return `${(total / 1024 / 1024).toFixed(0)}M`
 }
 
 async function main() {
@@ -97,15 +118,27 @@ async function main() {
   // RSSHub depends on `difflib` via a git URL; pnpm's security default rejects exotic subdeps.
   // pnpm 12 reads settings from pnpm-workspace.yaml, not .npmrc, so declare a standalone workspace.
   await writeFile(join(depDir, "pnpm-workspace.yaml"), "packages: []\nblockExoticSubdeps: false\n")
-  execFileSync(
-    "pnpm",
-    ["install", "--prod", "--node-linker=hoisted", "--ignore-scripts", "--no-frozen-lockfile"],
-    {
+  const installArgs = [
+    "install",
+    "--prod",
+    "--node-linker=hoisted",
+    "--ignore-scripts",
+    "--no-frozen-lockfile",
+  ]
+  if (platform() === "win32") {
+    const comspec = process.env.ComSpec || "cmd.exe"
+    execFileSync(comspec, ["/d", "/c", "pnpm", ...installArgs], {
       cwd: depDir,
       stdio: "inherit",
       env: { ...process.env, CI: "1" },
-    },
-  )
+    })
+  } else {
+    execFileSync("pnpm", installArgs, {
+      cwd: depDir,
+      stdio: "inherit",
+      env: { ...process.env, CI: "1" },
+    })
+  }
   console.log("[prepare-rsshub-runtime] copying node_modules …")
   await cp(join(depDir, "node_modules"), join(runtimeDir, "node_modules"), { recursive: true })
   await rm(depDir, { recursive: true, force: true })
@@ -152,15 +185,28 @@ async function main() {
 
   const obscura = obscuraCandidates().find((candidate) => existsSync(candidate))
   if (!obscura) {
-    throw new Error(
-      `obscura binary not found for ${platform()}-${arch()} — set OBSCURA_BIN to its path.`,
-    )
+    // The runtime already degrades to Electron's bundled Chromium when bin/obscura is
+    // absent (see modules/rsshub-engine.ts), so a package without it still serves every
+    // non-Puppeteer route. Packaging stays strict by default; SKIP_OBSCURA=1 is the
+    // explicit opt-out for bootstrapping a build machine that has no binary yet.
+    if (process.env.SKIP_OBSCURA === "1") {
+      console.warn(
+        "[prepare-rsshub-runtime] SKIP_OBSCURA=1: 未打包 bin/obscura，" +
+          "features.requirePuppeteer 路由将在运行时回退到内置 Chromium",
+      )
+    } else {
+      throw new Error(
+        `obscura binary not found for ${platform()}-${arch()} — set OBSCURA_BIN to its path, ` +
+          "or SKIP_OBSCURA=1 to ship without it.",
+      )
+    }
+  } else {
+    await mkdir(join(runtimeDir, "bin"), { recursive: true })
+    await cp(obscura, join(runtimeDir, "bin", obscuraBinaryName()))
+    console.log(`[prepare-rsshub-runtime] obscura: ${obscura}`)
   }
-  await mkdir(join(runtimeDir, "bin"), { recursive: true })
-  await cp(obscura, join(runtimeDir, "bin", obscuraBinaryName()))
-  console.log(`[prepare-rsshub-runtime] obscura: ${obscura}`)
 
-  const size = execFileSync("du", ["-sh", runtimeDir], { encoding: "utf8" }).split("\t")[0]
+  const size = directorySizeMb(runtimeDir)
   console.log(`[prepare-rsshub-runtime] ready: ${runtimeDir} (${size})`)
 }
 
