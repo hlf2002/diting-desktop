@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs, { readdirSync } from "node:fs"
 import { cp, readdir } from "node:fs/promises"
@@ -132,33 +133,106 @@ const keepModulePattern = [...keepModules]
   .join("|")
 const ignorePattern = new RegExp(`^/node_modules/(?!(?:${keepModulePattern})(?:/|$))`)
 
+const appSlug = isStaging ? "diting-staging" : "diting"
+
 function resolveWindowsSquirrelSigning(): {
   signWithParams?: string
   certificateFile?: string
   certificatePassword?: string
 } {
-  if (process.env.WIN_SIGN_PARAMS) {
-    return { signWithParams: process.env.WIN_SIGN_PARAMS }
+  const rawParams = (process.env.WIN_SIGN_PARAMS || "").trim()
+  if (rawParams) {
+    return { signWithParams: rawParams }
   }
-  if (process.env.WIN_SIGN_SHA1) {
-    const timestampServer = process.env.WIN_TIMESTAMP_URL || "http://timestamp.digicert.com"
+  const timestampServer = (process.env.WIN_TIMESTAMP_URL || "http://timestamp.digicert.com").trim()
+  const sha1 = (process.env.WIN_SIGN_SHA1 || "").trim()
+  if (sha1) {
     return {
-      signWithParams: `/sha1 ${process.env.WIN_SIGN_SHA1} /fd SHA256 /tr ${timestampServer} /td SHA256`,
+      signWithParams: `/sha1 ${sha1} /fd SHA256 /tr ${timestampServer} /td SHA256`,
     }
   }
-  if (process.env.WIN_SIGN_SUBJECT) {
-    const timestampServer = process.env.WIN_TIMESTAMP_URL || "http://timestamp.digicert.com"
+  const subject = (process.env.WIN_SIGN_SUBJECT || "").trim()
+  if (subject) {
     return {
-      signWithParams: `/n "${process.env.WIN_SIGN_SUBJECT}" /fd SHA256 /tr ${timestampServer} /td SHA256`,
+      signWithParams: `/n "${subject}" /fd SHA256 /tr ${timestampServer} /td SHA256`,
     }
   }
-  if (process.env.WINDOWS_CERTIFICATE_FILE && process.env.WINDOWS_CERTIFICATE_PASSWORD) {
+  const certFile = (process.env.WINDOWS_CERTIFICATE_FILE || "").trim()
+  const certPass = process.env.WINDOWS_CERTIFICATE_PASSWORD || ""
+  if (certFile && certPass) {
     return {
-      certificateFile: process.env.WINDOWS_CERTIFICATE_FILE,
-      certificatePassword: process.env.WINDOWS_CERTIFICATE_PASSWORD,
+      certificateFile: certFile,
+      certificatePassword: certPass,
     }
   }
   return {}
+}
+
+function findWindowsSigntool(): string {
+  const explicit = (process.env.WIN_SIGNTOOL_PATH || process.env.WINDOWS_SIGNTOOL_PATH || "").trim()
+  if (explicit) return explicit
+
+  const kitRoot = "C:/Program Files (x86)/Windows Kits/10/bin"
+  try {
+    const versions = fs
+      .readdirSync(kitRoot)
+      .filter((d) => /^\d+\.\d+\.\d+(?:\.\d+)?$/.test(d))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+    for (const v of versions) {
+      for (const arch of ["x64", "x86"]) {
+        const p = path.join(kitRoot, v, arch, "signtool.exe")
+        if (fs.existsSync(p)) return p
+      }
+    }
+    const legacy = path.join(kitRoot, "x64", "signtool.exe")
+    if (fs.existsSync(legacy)) return legacy
+  } catch {
+    // directory absent
+  }
+  return "signtool.exe"
+}
+
+function splitCliArgs(raw: string): string[] {
+  const matches = raw.match(/(?:[^\s"]|"[^"]*")+/g) || []
+  return matches.map((token) =>
+    token.startsWith('"') && token.endsWith('"') ? token.slice(1, -1) : token,
+  )
+}
+
+// Builds argv for Windows SDK signtool.exe (`sign ... <target>`), used by hooks.postPackage
+// to sign only diting.exe and resources/rsshub-runtime/bin/obscura.exe without scanning
+// Electron's bundled DLLs or rsshub-runtime scripts.
+function resolveWindowsSigntoolArgs(): string[] | null {
+  const rawParams = (process.env.WIN_SIGN_PARAMS || "").trim()
+  if (rawParams) {
+    return splitCliArgs(rawParams)
+  }
+  const timestampServer = (process.env.WIN_TIMESTAMP_URL || "http://timestamp.digicert.com").trim()
+  const sha1 = (process.env.WIN_SIGN_SHA1 || "").trim()
+  if (sha1) {
+    return ["/sha1", sha1, "/fd", "SHA256", "/tr", timestampServer, "/td", "SHA256"]
+  }
+  const subject = (process.env.WIN_SIGN_SUBJECT || "").trim()
+  if (subject) {
+    return ["/n", subject, "/fd", "SHA256", "/tr", timestampServer, "/td", "SHA256"]
+  }
+  const certFile = (process.env.WINDOWS_CERTIFICATE_FILE || "").trim()
+  const certPass = process.env.WINDOWS_CERTIFICATE_PASSWORD || ""
+  if (certFile && certPass) {
+    return [
+      "/f",
+      certFile,
+      "/p",
+      certPass,
+      "/fd",
+      "SHA256",
+      "/tr",
+      timestampServer,
+      "/td",
+      "SHA256",
+    ]
+  }
+  return null
 }
 
 // Vendored RSSHub engine (dist-lib + flattened deps + obscura). Produced by
@@ -176,7 +250,7 @@ const config: ForgeConfig = {
   packagerConfig: {
     // .app 名与可执行名用 ASCII（diting），Finder 显示名靠 CFBundleDisplayName = 谛听；
     // 中文 .app 名会让命令行、脚本、CI 处理路径时频繁踩编码坑。
-    name: isStaging ? "diting-staging" : "diting",
+    name: appSlug,
     appCategoryType: "public.app-category.news",
     buildVersion: process.env.BUILD_VERSION || undefined,
     appBundleId: "cn.com.diting",
@@ -186,10 +260,6 @@ const config: ForgeConfig = {
       ...(hasRsshubRuntime ? ["./rsshub-runtime"] : []),
     ],
     protocols: [
-      {
-        name: "谛听",
-        schemes: ["diting", "cn.com.diting"],
-      },
       {
         name: "谛听",
         schemes: ["diting", "cn.com.diting"],
@@ -236,6 +306,7 @@ const config: ForgeConfig = {
             }),
       keychain: process.env.OSX_SIGN_KEYCHAIN_PATH,
       identity: process.env.OSX_SIGN_IDENTITY ?? "-",
+      identityValidation: (process.env.OSX_SIGN_IDENTITY ?? "-") !== "-",
       provisioningProfile: process.env.OSX_SIGN_PROVISIONING_PROFILE_PATH,
     },
     ...(process.env.APPLE_ID &&
@@ -320,8 +391,8 @@ const config: ForgeConfig = {
     ),
     new MakerPKG(
       {
-        name: "Folo",
-        keychain: process.env.KEYCHAIN_PATH,
+        name: appSlug,
+        keychain: process.env.OSX_SIGN_KEYCHAIN_PATH || process.env.KEYCHAIN_PATH,
       },
       ["mas"],
     ),
@@ -346,7 +417,7 @@ const config: ForgeConfig = {
         ]
       : [
           new MakerSquirrel({
-            name: "Folo",
+            name: appSlug,
             setupIcon: isStaging ? "resources/icon-staging.ico" : "resources/icon.ico",
             iconUrl: "https://diting.7373.com.cn/favicon.ico",
             ...resolveWindowsSquirrelSigning(),
@@ -378,6 +449,24 @@ const config: ForgeConfig = {
     },
   ],
   hooks: {
+    postPackage: async (_config, packageResult) => {
+      if (packageResult.platform !== "win32") return
+      const signArgs = resolveWindowsSigntoolArgs()
+      if (!signArgs) return
+
+      const signtool = findWindowsSigntool()
+      for (const outputPath of packageResult.outputPaths) {
+        const targets = [
+          path.join(outputPath, `${appSlug}.exe`),
+          path.join(outputPath, "resources", "rsshub-runtime", "bin", "obscura.exe"),
+        ].filter((filePath) => fs.existsSync(filePath))
+
+        for (const target of targets) {
+          console.log(`[forge] signtool signing ${target}`)
+          execFileSync(signtool, ["sign", ...signArgs, target], { stdio: "inherit" })
+        }
+      }
+    },
     postMake: async (_config, makeResults) => {
       const yml: {
         version?: string
@@ -399,11 +488,9 @@ const config: ForgeConfig = {
               if (!basePath) {
                 basePath = path.dirname(artifact)
               }
-              const newArtifact = `${path.dirname(artifact)}/${
-                result.packageJSON.productName
-              }-${result.packageJSON.version}-${
-                platformNamesMap[result.platform]
-              }-${result.arch}${path.extname(artifact)}`
+              const newArtifact = `${path.dirname(artifact)}/${appSlug}-${
+                result.packageJSON.version
+              }-${platformNamesMap[result.platform]}-${result.arch}${path.extname(artifact)}`
               fs.renameSync(artifact, newArtifact)
 
               try {

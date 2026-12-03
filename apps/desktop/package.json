@@ -36,7 +36,11 @@
     "e2e:install": "playwright install chromium",
     "e2e:web": "playwright test -c e2e/playwright.config.ts --project=web",
     "e2e:web:prod": "cross-env DITING_E2E_PROFILE=prod playwright test -c e2e/playwright.config.ts --project=web",
+    "finalize:mac": "node scripts/finalize-mac.mjs",
+    "finalize:win": "node scripts/finalize-win.mjs",
     "hotfix": "vv -c bump.hotfix.config.js --patch",
+    "package:mac": "bash scripts/package-mac.sh",
+    "package:win": "node scripts/package-win.mjs",
     "publish": "electron-vite build && electron-forge publish",
     "start": "electron-vite preview",
     "update:main-hash": "tsx plugins/vite/generate-main-hash.ts"

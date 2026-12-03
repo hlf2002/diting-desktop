@@ -18,8 +18,10 @@ await sign({
   app: appPath,
   identity,
   identityValidation: true,
-  hardenedRuntime: true,
-  entitlements: "build/entitlements.mac.plist",
+  optionsForFile: () => ({
+    hardenedRuntime: true,
+    entitlements: "build/entitlements.mac.plist",
+  }),
   ...(keychain ? { keychain } : {}),
   // 只签 rsshub-runtime 里的原生二进制（Mach-O），避免逐文件签名把打包时间拉满。
   // 必须包含 bin/ 下的可执行文件（obscura、esbuild）：漏签任何一个都会被公证判 Invalid。

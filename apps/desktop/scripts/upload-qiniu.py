@@ -30,11 +30,35 @@ import urllib.parse
 import urllib.request
 import uuid
 
+# Windows 控制台默认 GBK，统一重配 UTF-8 避免经 SSH 回传中文日志乱码或报错。
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        pass
+
 CRED_PATH = os.path.expanduser("~/.config/qiniu/credentials")
 UC_HOST = "https://uc.qiniu.com"
 RS_HOST = "https://rs.qiniu.com"
 DEFAULT_UPLOAD_HOST = "upload.qiniu.com"
 DEFAULT_BUCKET = "res-7373"
+
+
+def load_release_qiniu_config():
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(script_dir, "..", ".release.config.json"),
+        os.path.join(script_dir, "..", "..", "..", ".release.config.json"),
+    ]
+    for cfg_path in candidates:
+        try:
+            with open(cfg_path, encoding="utf-8") as f:
+                q = (json.load(f) or {}).get("qiniu") or {}
+            if isinstance(q, dict) and q:
+                return q
+        except (OSError, json.JSONDecodeError, ValueError):
+            continue
+    return {}
 
 
 def load_credentials():
@@ -54,22 +78,20 @@ def load_credentials():
             return creds.get("ak", ""), creds.get("sk", "")
     except OSError:
         pass
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    candidates = [
-        os.path.join(script_dir, "..", ".release.config.json"),
-        os.path.join(script_dir, "..", "..", "..", ".release.config.json"),
-    ]
-    for cfg_path in candidates:
-        try:
-            with open(cfg_path, encoding="utf-8") as f:
-                q = (json.load(f) or {}).get("qiniu") or {}
-            cak = str(q.get("accessKey") or "").strip()
-            csk = str(q.get("secretKey") or "").strip()
-            if cak and csk:
-                return cak, csk
-        except (OSError, json.JSONDecodeError, ValueError):
-            continue
+    q = load_release_qiniu_config()
+    cak = str(q.get("accessKey") or "").strip()
+    csk = str(q.get("secretKey") or "").strip()
+    if cak and csk:
+        return cak, csk
     return "", ""
+
+
+def resolve_default_bucket():
+    env_bucket = os.environ.get("QINIU_BUCKET", "").strip()
+    if env_bucket:
+        return env_bucket
+    cfg_bucket = str(load_release_qiniu_config().get("bucket") or "").strip()
+    return cfg_bucket or DEFAULT_BUCKET
 
 
 def md5_of(path):
@@ -174,7 +196,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("key")
-    ap.add_argument("--bucket", default=os.environ.get("QINIU_BUCKET", DEFAULT_BUCKET))
+    ap.add_argument("--bucket", default=resolve_default_bucket())
     ap.add_argument("--skip-verify", action="store_true")
     args = ap.parse_args()
 
@@ -184,7 +206,10 @@ def main():
     local_md5 = md5_of(args.path)
     ak, sk = load_credentials()
     if not ak or not sk:
-        sys.exit("FATAL: 缺七牛 AK/SK（环境变量 QINIU_AK/QINIU_SK 或 ~/.config/qiniu/credentials）")
+        sys.exit(
+            "FATAL: 缺七牛 AK/SK（环境变量 QINIU_AK/QINIU_SK、QINIU_ACCESS_KEY/QINIU_SECRET_KEY、"
+            "~/.config/qiniu/credentials 或 .release.config.json）"
+        )
 
     try:
         import qiniu  # noqa: F401  # pyright: ignore[reportMissingImports]
