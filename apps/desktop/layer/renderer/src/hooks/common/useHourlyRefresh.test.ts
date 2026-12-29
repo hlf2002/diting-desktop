@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   HOURLY_REFRESH_INTERVAL_MS,
+  LAUNCH_REFRESH_DELAY_MS,
   refreshVisibleTimelines,
   startHourlyRefresh,
+  startLaunchRefresh,
 } from "./useHourlyRefresh"
 
 const mocks = vi.hoisted(() => ({
@@ -12,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   unreadRefresh: vi.fn(async () => {}),
 }))
 
+vi.mock("../../atoms/app", () => ({
+  useAppIsReady: () => true,
+}))
 vi.mock("@follow/store/entry/hooks", () => ({
   refreshEntriesHead: mocks.refreshEntriesHead,
 }))
@@ -47,6 +52,37 @@ describe("refreshVisibleTimelines", () => {
     mocks.unreadRefresh.mockRejectedValueOnce(new Error("offline"))
 
     await expect(refreshVisibleTimelines()).resolves.toBeDefined()
+  })
+})
+
+describe("startLaunchRefresh", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    mocks.refreshEntriesHead.mockClear()
+    mocks.unreadRefresh.mockClear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("refreshes once shortly after launch", async () => {
+    startLaunchRefresh()
+
+    await vi.advanceTimersByTimeAsync(LAUNCH_REFRESH_DELAY_MS - 1)
+    expect(mocks.refreshEntriesHead).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(mocks.refreshEntriesHead).toHaveBeenCalledTimes(1)
+    expect(mocks.unreadRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not refresh after being stopped", async () => {
+    const stop = startLaunchRefresh()
+    stop()
+
+    await vi.advanceTimersByTimeAsync(LAUNCH_REFRESH_DELAY_MS)
+    expect(mocks.refreshEntriesHead).not.toHaveBeenCalled()
   })
 })
 
