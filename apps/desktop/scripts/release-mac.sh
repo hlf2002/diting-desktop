@@ -338,6 +338,14 @@ if [ "$QINIU" = 1 ]; then
     key="${QINIU_PREFIX}/${pair##*:}"
     "$QINIU_PY" scripts/upload-qiniu.py "$src" "$key" --bucket "$QINIU_BUCKET"
   done
+
+  # 10) 自动升级 feed（electron-updater generic provider）：先传带版本号的 zip，
+  # 再传 latest-mac.yml —— 顺序反了客户端会读到新清单却下载不到包。
+  # 客户端 resources/app-update.yml 的 url 指向 ${QINIU_PREFIX}/updates/。
+  echo "== 上传自动升级 feed $QINIU_BUCKET:${QINIU_PREFIX}/updates/"
+  "$QINIU_PY" scripts/upload-qiniu.py "$ZIP" "${QINIU_PREFIX}/updates/$(basename "$ZIP")" --bucket "$QINIU_BUCKET"
+  "$QINIU_PY" scripts/upload-qiniu.py out/make/latest-mac.yml "${QINIU_PREFIX}/updates/latest-mac.yml" --bucket "$QINIU_BUCKET"
+  echo "== 自动升级 feed：https://res.7373.com.cn/${QINIU_PREFIX}/updates/latest-mac.yml"
   echo "== 七牛地址：https://res.7373.com.cn/${QINIU_PREFIX}/diting-mac-${ARCH}.dmg"
 else
   echo "== 已跳过七牛上传（--skip-qiniu）"

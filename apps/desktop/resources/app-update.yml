@@ -1,4 +1,3 @@
-owner: hlf2002
-repo: diting-desktop
-provider: custom
-private: false
+provider: generic
+url: https://res.7373.com.cn/diting/updates/
+updaterCacheDirName: diting-updater

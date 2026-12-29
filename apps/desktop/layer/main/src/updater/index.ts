@@ -61,18 +61,24 @@ class FollowUpdater {
       this.autoUpdater.updateConfigPath = join(__dirname, "../../dev-only/dev-app-update.yml")
     }
 
-    this.autoUpdater.setFeedURL({
-      provider: "custom",
-      updateProvider: FollowUpdateProvider,
-    })
+    // Self-hosted builds read the generic provider from resources/app-update.yml;
+    // the Folo custom provider is only a fallback when no self-hosted feed is set.
+    if (!appUpdaterConfig.selfHostedUpdateUrl || !isMacOS) {
+      this.autoUpdater.setFeedURL({
+        provider: "custom",
+        updateProvider: FollowUpdateProvider,
+      })
+    }
 
     this.registerAutoUpdaterEvents()
 
     if (appUpdaterConfig.app.autoCheckUpdate) {
-      logger.info("Initial update check, runtimeVersion:", getDesktopRuntimeVersion())
-      void this.checkForUpdates().catch((error) =>
-        logger.error("Initial update check failed", error),
-      )
+      setTimeout(() => {
+        logger.info("Initial update check, runtimeVersion:", getDesktopRuntimeVersion())
+        void this.checkForUpdates().catch((error) =>
+          logger.error("Initial update check failed", error),
+        )
+      }, appUpdaterConfig.app.firstCheckDelay)
     }
 
     if (this.pollingTimer) {
@@ -112,7 +118,42 @@ class FollowUpdater {
     }
   }
 
+  /**
+   * Check the self-hosted generic feed with electron-updater.
+   *
+   * `autoUpdater.checkForUpdates()` reads `resources/app-update.yml`
+   * (provider: generic, url: the Qiniu feed directory) and compares
+   * `latest-mac.yml` with the running version. The existing `update-available`
+   * listener downloads the zip in the background, and `update-downloaded`
+   * raises the restart notice in the renderer — no separate UI is needed.
+   */
+  private async runSelfHostedUpdateCheck(): Promise<UpdateCheckResult> {
+    try {
+      const result = await this.autoUpdater.checkForUpdates()
+      const hasUpdate = result?.isUpdateAvailable ?? false
+      logger.info("Self-hosted update check finished", {
+        hasUpdate,
+        currentVersion: appVersion,
+        latestVersion: result?.updateInfo?.version ?? null,
+      })
+      return { hasUpdate }
+    } catch (error) {
+      logger.warn("Self-hosted update check failed", error)
+      return {
+        hasUpdate: false,
+        error: error instanceof Error ? error.message : "Failed to check self-hosted update",
+      }
+    }
+  }
+
   private async runUpdateCheck(): Promise<UpdateCheckResult> {
+    // Self-hosted generic feed: the feed directory is the only source of truth, so
+    // the Folo manifest/policy endpoints (which do not exist on this backend) are
+    // skipped entirely.
+    if (appUpdaterConfig.selfHostedUpdateUrl && isMacOS) {
+      return await this.runSelfHostedUpdateCheck()
+    }
+
     try {
       const [manifest, policy] = await Promise.all([fetchDesktopManifest(), fetchDesktopPolicy()])
 

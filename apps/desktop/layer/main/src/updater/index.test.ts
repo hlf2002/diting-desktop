@@ -35,6 +35,7 @@ vi.mock("electron-updater", () => ({
 vi.mock("../env", () => ({
   channel: "stable",
   isWindows: false,
+  isMacOS: false,
 }))
 
 vi.mock("./api", () => ({
@@ -49,9 +50,11 @@ vi.mock("./configs", () => ({
     enableCoreUpdate: true,
     enableAppUpdate: true,
     enableDistributionStoreUpdate: false,
+    selfHostedUpdateUrl: "",
     app: {
       autoCheckUpdate: false,
       autoDownloadUpdate: false,
+      firstCheckDelay: 0,
       checkUpdateInterval: 900000,
     },
   },
