@@ -73,6 +73,9 @@ load_notary_credentials() {
         ''|'#'*) continue ;;
       esac
       key="${line%%=*}"
+      # `export APPLE_ID=...` is the usual shell style for a credential file; the leading
+      # keyword is not part of the name and used to silently skip every line.
+      key="${key#export }"
       value="${line#*=}"
       value="${value%$'\r'}"
       value="${value%\"}"
