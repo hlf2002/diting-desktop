@@ -16,6 +16,9 @@ import {
 /** Number of most-recent unscored entries to backfill when the criteria change. */
 const FOCUS_RETRO_LIMIT = 100
 
+/** Debounce for the first timeline load: the bootstrap delivers entries in several batches. */
+const BASELINE_SETTLE_MS = 800
+
 /** Max focus entries to backfill reasons for per run (avoids one huge AI bill). */
 const FOCUS_REASON_BACKFILL_LIMIT = 100
 
@@ -60,6 +63,30 @@ const getRecentEntryIds = (limit: number): string[] => {
     .sort(([, a], [, b]) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0))
     .slice(0, limit)
     .map(([id]) => id)
+}
+
+/**
+ * Decide what to do with the entries already on this device before the feature
+ * could score them.
+ *
+ * - Criteria configured: score the newest window so the focus tab is populated,
+ *   and mark the rest as scored so old articles still show a verdict card.
+ * - No criteria yet: mark everything as scored; the retro trigger re-scores them
+ *   after the user saves criteria.
+ */
+export const planFocusBaseline = (input: {
+  entryIds: string[]
+  recentIds: string[]
+  hasCriteria: boolean
+}): { scoreIds: string[]; markIds: string[] } => {
+  if (input.entryIds.length === 0) return { scoreIds: [], markIds: [] }
+  if (!input.hasCriteria) return { scoreIds: [], markIds: input.entryIds }
+
+  const recent = new Set(input.recentIds)
+  return {
+    scoreIds: input.recentIds,
+    markIds: input.entryIds.filter((id) => !recent.has(id)),
+  }
 }
 
 /**
@@ -214,33 +241,71 @@ export const useFocusAnalyzer = () => {
     [drain],
   )
 
+  const baselineDoneRef = useRef(false)
+  const baselineTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const baselinePendingRef = useRef<string[]>([])
+
   useEffect(() => {
-    // First enable: treat everything already stored as scored so only new
-    // arrivals are analyzed (no historical backfill, no token spend) — unless
-    // the user already wrote focus criteria, in which case backfill the most
-    // recent entries so the tab is populated from day one.
-    const baseline = async () => {
+    /**
+     * Handle the entries that were already on this device before they could be
+     * scored. Guarded by `baselineDoneRef` so it runs once per session.
+     *
+     * The first timeline load arrives after mount, so waiting for a non-empty
+     * store is required — an early return here left a fresh install with no
+     * verdict rows at all, and every article showed no focus card.
+     */
+    const finalizeBaseline = () => {
+      if (baselineDoneRef.current) return
+      const existing = [...useEntryStore.getState().entryIdSet]
+      if (existing.length === 0) return
+      baselineDoneRef.current = true
+
       const analyzed = useFocusStore.getState().analyzedEntryIds
-      if (analyzed.size > 0) return
-      const existing = useEntryStore.getState().entryIdSet
-      if (existing.size === 0) return
-      if (extractPlainText(getAISettings().personalizePrompt)) {
-        const recentIds = getRecentEntryIds(FOCUS_RETRO_LIMIT)
-        if (recentIds.length > 0) enqueue(recentIds)
+      if (analyzed.size > 0) {
+        // Local verdicts already exist (upgrade, not a fresh install): only ids
+        // collected before the timer fired may still need scoring.
+        const unseen = baselinePendingRef.current.filter((id) => !analyzed.has(id))
+        baselinePendingRef.current = []
+        if (unseen.length > 0) enqueue(unseen)
         return
       }
-      await focusActions.markExistingAsAnalyzed([...existing])
+
+      const plan = planFocusBaseline({
+        entryIds: existing,
+        recentIds: getRecentEntryIds(FOCUS_RETRO_LIMIT),
+        hasCriteria: Boolean(extractPlainText(getAISettings().personalizePrompt)),
+      })
+      baselinePendingRef.current = []
+      if (plan.scoreIds.length > 0) enqueue(plan.scoreIds)
+      if (plan.markIds.length > 0) void focusActions.markExistingAsAnalyzed(plan.markIds)
     }
-    void baseline()
+
+    // Hot reload / already hydrated store: decide immediately.
+    if (useEntryStore.getState().entryIdSet.size > 0) finalizeBaseline()
 
     const lastKnown = new Set(useEntryStore.getState().entryIdSet)
-    return useEntryStore.subscribe((state, prevState) => {
+    const unsubscribe = useEntryStore.subscribe((state, prevState) => {
       if (state.entryIdSet.size <= prevState.entryIdSet.size) return
       const newIds = [...state.entryIdSet].filter((id) => !lastKnown.has(id))
       lastKnown.clear()
       for (const id of state.entryIdSet) lastKnown.add(id)
-      if (newIds.length > 0) enqueue(newIds)
+      if (newIds.length === 0) return
+
+      if (!baselineDoneRef.current) {
+        // The first load is the local library, not a wave of new arrivals. Let the
+        // batch settle, then decide once (score the newest window + mark the rest).
+        baselinePendingRef.current.push(...newIds)
+        clearTimeout(baselineTimerRef.current)
+        baselineTimerRef.current = setTimeout(() => finalizeBaseline(), BASELINE_SETTLE_MS)
+        return
+      }
+      enqueue(newIds)
     })
+
+    return () => {
+      clearTimeout(baselineTimerRef.current)
+      unsubscribe()
+    }
   }, [enqueue])
 
   // Backfill concrete reasons for legacy focus marks scored before reasons
