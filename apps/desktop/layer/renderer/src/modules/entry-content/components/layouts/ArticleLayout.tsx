@@ -27,6 +27,7 @@ import { ContainerToc } from "../entry-content/accessories/ContainerToc"
 import { EntryRenderError } from "../entry-content/EntryRenderError"
 import { ReadabilityNotice } from "../entry-content/ReadabilityNotice"
 import { EntryAttachments } from "../EntryAttachments"
+import { EntryComments } from "../EntryComments"
 import { EntryTitle } from "../EntryTitle"
 import { FocusNotMatchedCard } from "../FocusNotMatchedCard"
 import { FocusReasonCard } from "../FocusReasonCard"
@@ -116,6 +117,9 @@ export const ArticleLayout: React.FC<EntryLayoutProps> = ({
       </WrappedElementProvider>
 
       <EntryAttachments entryId={entryId} />
+
+      {/* Comments + likes at the bottom of every article (Q助理 account identity) */}
+      <EntryComments entryId={entryId} />
     </div>
   )
 }
