@@ -346,6 +346,16 @@ if [ "$QINIU" = 1 ]; then
   "$QINIU_PY" scripts/upload-qiniu.py "$ZIP" "${QINIU_PREFIX}/updates/$(basename "$ZIP")" --bucket "$QINIU_BUCKET"
   "$QINIU_PY" scripts/upload-qiniu.py out/make/latest-mac.yml "${QINIU_PREFIX}/updates/latest-mac.yml" --bucket "$QINIU_BUCKET"
   echo "== 自动升级 feed：https://res.7373.com.cn/${QINIU_PREFIX}/updates/latest-mac.yml"
+
+  # 11) 刷新七牛 CDN 缓存：固定 key 覆盖上传后，边缘节点可能仍返回旧安装包
+  # （Cache-Control 一年），不刷新会让官网下载拿到旧版本。失败只告警，不阻断发版。
+  echo "== 刷新七牛 CDN 缓存"
+  "$QINIU_PY" scripts/qiniu-refresh-cdn.py \
+    "https://res.7373.com.cn/${QINIU_PREFIX}/diting-mac-${ARCH}.dmg" \
+    "https://res.7373.com.cn/${QINIU_PREFIX}/diting-mac-${ARCH}.zip" \
+    "https://res.7373.com.cn/${QINIU_PREFIX}/updates/$(basename "$ZIP")" \
+    "https://res.7373.com.cn/${QINIU_PREFIX}/updates/latest-mac.yml" \
+    || echo "! CDN 刷新失败（不影响已上传的产物，可手动重跑 scripts/qiniu-refresh-cdn.py）"
   echo "== 七牛地址：https://res.7373.com.cn/${QINIU_PREFIX}/diting-mac-${ARCH}.dmg"
 else
   echo "== 已跳过七牛上传（--skip-qiniu）"
